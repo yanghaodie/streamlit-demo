@@ -9,6 +9,7 @@ import pandas as pd
 
 import contract_parser
 import field_extractor
+import rule_extractor
 import feishu_client
 from baseline import check_baseline
 
@@ -234,7 +235,7 @@ st.title("📑 合同管理后台")
 st.caption("上传合同自动识别 → 关键字段提取 → 飞书台账沉淀 → 基线风险比对 → 机器人消息预警")
 
 cfg = [
-    ("LLM 识别", bool(LLM_API_KEY)),
+    ("LLM 智能提取（可选，未配置走规则）", bool(LLM_API_KEY)),
     ("飞书应用（台账读写）", bool(FEISHU_APP_ID and FEISHU_APP_SECRET)),
     ("机器人 Webhook", bool(FEISHU_WEBHOOK)),
 ]
@@ -277,10 +278,18 @@ with tab_upload:
                     text = contract_parser.extract_text(file_bytes, uploaded.name)
                     st.write(f"   提取到 {len(text)} 字文本")
 
-                    st.write("🤖 第 2 步：LLM 提取合同关键字段…")
-                    fields = field_extractor.extract_fields(
-                        text, LLM_BASE_URL, LLM_API_KEY, LLM_MODEL
-                    )
+                    if LLM_API_KEY:
+                        st.write("🤖 第 2 步：LLM 提取合同关键字段…")
+                        try:
+                            fields = field_extractor.extract_fields(
+                                text, LLM_BASE_URL, LLM_API_KEY, LLM_MODEL
+                            )
+                        except Exception as e:
+                            st.warning(f"LLM 提取失败（{e}），已降级为内置规则提取")
+                            fields = rule_extractor.extract_fields(text)
+                    else:
+                        st.write("🔍 第 2 步：规则提取合同关键字段（未配置 LLM，走内置规则）…")
+                        fields = rule_extractor.extract_fields(text)
                     fields["submitter"] = submitter.strip() or field_extractor.DEFAULT_SUBMITTER
 
                     st.write("📏 第 3 步：基线风险比对…")
