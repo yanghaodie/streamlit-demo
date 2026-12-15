@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
 """合同管理后台：上传识别 → 字段提取 → 飞书台账 → 基线比对 → 机器人预警。"""
+import base64
 import hashlib
 import re
 from datetime import datetime
+from pathlib import Path
 
 import streamlit as st
 import pandas as pd
+from PIL import Image
 
 import contract_parser
 import field_extractor
@@ -14,7 +17,14 @@ import feishu_client
 from baseline import check_baseline
 
 # ---------------- 页面配置 ----------------
-st.set_page_config(page_title="合同管理后台", page_icon="📑", layout="wide")
+ASSETS_DIR = Path(__file__).parent / "assets"
+BACKGROUND_PNG = ASSETS_DIR / "background.png"  # 页面背景原图
+BACKGROUND_JPG = ASSETS_DIR / "background.jpg"  # 压缩版（用于内联平铺）
+
+if not BACKGROUND_JPG.exists():
+    Image.open(BACKGROUND_PNG).convert("RGB").save(BACKGROUND_JPG, "JPEG", quality=80, optimize=True)
+
+st.set_page_config(page_title="合同管理后台", layout="wide")
 
 
 # ---------------- 配置读取 ----------------
@@ -212,44 +222,147 @@ def render_result(res: dict):
             st.caption("未触发任何基线规则")
 
 
-# ---------------- 样式 ----------------
-st.markdown("""
-<style>
-    .block-container {padding-top: 1.5rem; max-width: 1200px;}
-    h1 {padding-bottom: 0.2rem;}
-    div[data-testid="stMetric"] {
-        background: linear-gradient(135deg, rgba(80,130,255,.06), rgba(80,130,255,.02));
-        border: 1px solid rgba(80,130,255,.15);
-        border-radius: 12px; padding: 14px 18px;
-    }
-    div[data-testid="stFileUploaderDropzone"] {
-        border-radius: 12px; border: 2px dashed rgba(120,120,140,.4);
-    }
-    .cfg-badge {display:inline-block; margin-right:14px; font-size:.85rem;}
-    .cfg-ok {color:#1a9850;} .cfg-miss {color:#d73027;}
-</style>
-""", unsafe_allow_html=True)
+# ---------------- 样式：简约 iOS 风 + 背景平铺 ----------------
+_bg_uri = "data:image/jpeg;base64," + base64.b64encode(BACKGROUND_JPG.read_bytes()).decode()
 
-# ---------------- 页头 ----------------
-st.title("📑 合同管理后台")
-st.caption("上传合同自动识别 → 关键字段提取 → 飞书台账沉淀 → 基线风险比对 → 机器人消息预警")
+_CSS = """
+.stApp {
+    background-image: url("__BG_URI__");
+    background-size: 1920px auto;
+    background-repeat: repeat;
+    background-attachment: fixed;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+                 "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    color: #1c1c1e;
+}
+/* 布局：内容整体在屏幕居中 */
+.block-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: calc(100vh - 5.5rem);
+    padding-top: 1.1rem;
+    padding-bottom: 4rem;
+}
+.stHeader { background-color: transparent; }
 
-cfg = [
-    ("LLM 智能提取（可选，未配置走规则）", bool(LLM_API_KEY)),
-    ("飞书应用（台账读写）", bool(FEISHU_APP_ID and FEISHU_APP_SECRET)),
-    ("机器人 Webhook", bool(FEISHU_WEBHOOK)),
-]
-st.markdown(
-    " ".join(
-        f'<span class="cfg-badge {"cfg-ok" if ok else "cfg-miss"}">{"● " if ok else "○ "}{name}'
-        f'{" 已连接" if ok else " 未配置"}</span>'
-        for name, ok in cfg
-    ),
-    unsafe_allow_html=True,
-)
-st.divider()
+/* Tab 及其内容：整体卡片，屏幕居中 */
+[data-testid="stTabs"] {
+    width: min(960px, 100%);
+    background: rgba(255, 255, 255, .93);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    backdrop-filter: blur(24px) saturate(180%);
+    border: 1px solid rgba(255, 255, 255, .8);
+    border-radius: 24px;
+    box-shadow: 0 10px 40px rgba(31, 45, 92, .14);
+    padding: 16px 20px 24px;
+    margin: auto;
+}
 
-tab_upload, tab_ledger, tab_rules = st.tabs(["📤 合同上传", "📚 台账总览", "⚙️ 基线设置"])
+/* Tab 切换栏：iOS 分段控件风格（卡片内） */
+.stTabs [data-baseweb="tab-list"] {
+    gap: 4px; width: fit-content; padding: 4px;
+    background: rgba(118, 118, 128, .14);
+    border-radius: 13px;
+}
+.stTabs [data-baseweb="tab"] {
+    border-radius: 10px; background: transparent; color: #3a3a3c;
+    font-size: .92rem; font-weight: 600; padding: 8px 24px; line-height: 1.2;
+}
+.stTabs [data-baseweb="tab"]:hover { color: #007aff; }
+.stTabs [data-baseweb="tab"][aria-selected="true"] {
+    background: #ffffff; color: #007aff;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .14);
+}
+.stTabs [data-baseweb="tab-highlight"] { display: none; }
+.stTabs [data-baseweb="tab-border"] { display: none; }
+
+/* 合同预警数据：iOS 卡片 */
+.ios-cards { display: flex; flex-wrap: wrap; gap: 14px; margin: .2rem 0 1.1rem; }
+.ios-card {
+    flex: 1 1 150px; min-width: 148px;
+    background: rgba(255, 255, 255, .92);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
+    border: 1px solid rgba(255, 255, 255, .75);
+    border-radius: 20px;
+    padding: 16px 18px 13px;
+    box-shadow: 0 8px 24px rgba(31, 45, 92, .10);
+    transition: transform .2s ease, box-shadow .2s ease;
+}
+.ios-card:hover { transform: translateY(-3px); box-shadow: 0 14px 32px rgba(31, 45, 92, .16); }
+.ios-card .k { font-size: .78rem; font-weight: 600; color: #8e8e93; letter-spacing: .3px; }
+.ios-card .v { font-size: 1.7rem; font-weight: 700; letter-spacing: -.6px; margin-top: 3px; line-height: 1.15; }
+
+/* 台账表格卡片化 */
+[data-testid="stDataFrame"], [data-testid="stDataFrameContainer"], .stDataFrame {
+    border-radius: 18px !important;
+    border: 1px solid rgba(255, 255, 255, .8);
+    box-shadow: 0 8px 24px rgba(31, 45, 92, .09);
+    overflow: hidden;
+    background: rgba(255, 255, 255, .95);
+}
+
+/* 通用控件 iOS 化 */
+div[data-testid="stButton"] > button,
+div[data-testid="stFormSubmitButton"] > button {
+    background: #007aff; color: #ffffff; border: none;
+    border-radius: 12px; font-weight: 600; letter-spacing: .2px;
+    padding: 9px 22px; box-shadow: 0 5px 16px rgba(0, 122, 255, .30);
+    transition: all .18s ease;
+}
+div[data-testid="stButton"] > button:hover,
+div[data-testid="stFormSubmitButton"] > button:hover {
+    background: #0066d6; color: #ffffff;
+    box-shadow: 0 8px 22px rgba(0, 122, 255, .38); transform: translateY(-1px);
+}
+.stApp .stTextInput input, .stApp .stNumberInput input,
+.stApp div[data-testid="stTextInput"] input, .stApp div[data-testid="stNumberInput"] input {
+    border-radius: 12px !important; border: 1.5px solid #dcdce0 !important;
+    background: rgba(255, 255, 255, .92) !important;
+}
+.stApp .stTextInput input:focus, .stApp .stNumberInput input:focus,
+.stApp div[data-testid="stTextInput"] input:focus, .stApp div[data-testid="stNumberInput"] input:focus {
+    border-color: #007aff !important; box-shadow: 0 0 0 4px rgba(0, 122, 255, .14) !important;
+}
+div[data-testid="stFileUploaderDropzone"] {
+    background: rgba(255, 255, 255, .78);
+    -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
+    border: 2px dashed rgba(0, 122, 255, .35) !important;
+    border-radius: 18px !important;
+}
+div[data-testid="stFileUploaderDropzone"]:hover {
+    border-color: rgba(0, 122, 255, .65) !important; background: rgba(255, 255, 255, .9);
+}
+details[data-testid="stExpander"] {
+    border: 1px solid rgba(255, 255, 255, .8) !important;
+    border-radius: 16px !important;
+    background: rgba(255, 255, 255, .92);
+    box-shadow: 0 6px 18px rgba(31, 45, 92, .08);
+    overflow: hidden;
+}
+[data-testid="stStatusWidget"] {
+    border-radius: 16px !important;
+    background: rgba(255, 255, 255, .92) !important;
+    border: 1px solid rgba(255, 255, 255, .8) !important;
+    box-shadow: 0 8px 22px rgba(31, 45, 92, .09);
+}
+[data-testid="stAlert"] { border-radius: 14px !important; }
+
+/* Markdown 表格卡片化 */
+.stMarkdown table {
+    border-collapse: separate; border-spacing: 0;
+    background: rgba(255, 255, 255, .92);
+    border-radius: 14px; overflow: hidden;
+    box-shadow: 0 6px 18px rgba(31, 45, 92, .08);
+}
+.stMarkdown th { background: rgba(242, 242, 247, .95); color: #3a3a3c; }
+.stMarkdown th, .stMarkdown td { border: 1px solid #e5e5ea !important; padding: 8px 14px !important; font-size: .9rem; }
+"""
+st.markdown("<style>" + _CSS.replace("__BG_URI__", _bg_uri) + "</style>", unsafe_allow_html=True)
+
+# ---------------- Tab 切换栏（置于页面顶部） ----------------
+tab_upload, tab_ledger, tab_rules = st.tabs(["合同上传", "台账总览", "基线设置"])
 
 # ================= Tab 1：合同上传 =================
 with tab_upload:
@@ -274,12 +387,12 @@ with tab_upload:
 
             try:
                 with st.status("合同处理中…", expanded=True) as status:
-                    st.write("📄 第 1 步：解析文件文本…")
+                    st.write("第 1 步：解析文件文本…")
                     text = contract_parser.extract_text(file_bytes, uploaded.name)
                     st.write(f"   提取到 {len(text)} 字文本")
 
                     if LLM_API_KEY:
-                        st.write("🤖 第 2 步：LLM 提取合同关键字段…")
+                        st.write("第 2 步：LLM 提取合同关键字段…")
                         try:
                             fields = field_extractor.extract_fields(
                                 text, LLM_BASE_URL, LLM_API_KEY, LLM_MODEL
@@ -288,14 +401,14 @@ with tab_upload:
                             st.warning(f"LLM 提取失败（{e}），已降级为内置规则提取")
                             fields = rule_extractor.extract_fields(text)
                     else:
-                        st.write("🔍 第 2 步：规则提取合同关键字段（未配置 LLM，走内置规则）…")
+                        st.write("第 2 步：规则提取合同关键字段（未配置 LLM，走内置规则）…")
                         fields = rule_extractor.extract_fields(text)
                     fields["submitter"] = submitter.strip() or field_extractor.DEFAULT_SUBMITTER
 
-                    st.write("📏 第 3 步：基线风险比对…")
+                    st.write("第 3 步：基线风险比对…")
                     level, details = check_baseline(fields, rules)
 
-                    st.write("💾 第 4 步：写入飞书台账…")
+                    st.write("第 4 步：写入飞书台账…")
                     amount = fields.get("amount")
                     sign = fields.get("sign_date")
                     record_fields = {
@@ -322,9 +435,9 @@ with tab_upload:
                     st.write(f"   已入库（{record_id}）")
                     load_ledger.clear()
 
-                    st.write("📣 第 5 步：机器人推送识别结果…")
+                    st.write("第 5 步：机器人推送识别结果…")
                     push_message(fields, level, details)
-                    status.update(label="✅ 合同处理完成", state="complete", expanded=False)
+                    status.update(label="合同处理完成", state="complete", expanded=False)
 
                 st.session_state["last_result"] = {
                     "fields": fields, "level": level, "details": details, "filename": uploaded.name,
@@ -343,7 +456,7 @@ with tab_upload:
 # ================= Tab 2：台账总览 =================
 with tab_ledger:
     st.subheader("合同台账（飞书多维表格）")
-    if st.button("🔄 刷新台账"):
+    if st.button("刷新台账"):
         load_ledger.clear()
         load_rules.clear()
     if not (FEISHU_APP_ID and FEISHU_APP_SECRET):
@@ -361,12 +474,23 @@ with tab_ledger:
             else:
                 levels = [r["风险等级"] for r in rows]
                 amounts = [r["合同金额(万·已纳入)"] or 0 for r in rows]
-                m1, m2, m3, m4, m5 = st.columns(5)
-                m1.metric("项目总数", len(rows))
-                m2.metric("🚨 预警", levels.count("预警"))
-                m3.metric("⚠️ 关注", levels.count("关注"))
-                m4.metric("✅ 正常", levels.count("正常"))
-                m5.metric("累计合同金额(万元)", f"{sum(amounts):,.1f}")
+                cards = [
+                    ("项目总数", str(len(rows)), "#007AFF"),
+                    ("预警", str(levels.count("预警")), "#FF3B30"),
+                    ("关注", str(levels.count("关注")), "#FF9500"),
+                    ("正常", str(levels.count("正常")), "#34C759"),
+                    ("累计合同金额(万元)", f"{sum(amounts):,.1f}", "#AF52DE"),
+                ]
+                st.markdown(
+                    '<div class="ios-cards">'
+                    + "".join(
+                        f'<div class="ios-card"><div class="k">{k}</div>'
+                        f'<div class="v" style="color:{c}">{v}</div></div>'
+                        for k, v, c in cards
+                    )
+                    + "</div>",
+                    unsafe_allow_html=True,
+                )
 
                 df = pd.DataFrame(rows).drop(columns=["record_id"])
                 st.dataframe(df, use_container_width=True, hide_index=True)
@@ -405,7 +529,7 @@ with tab_rules:
                             c3.caption("无阈值")
                             th = None
                         edited[name] = {"record_id": r["record_id"], "enabled": enabled, "threshold": th}
-                    submitted = st.form_submit_button("💾 保存基线设置", use_container_width=True)
+                    submitted = st.form_submit_button("保存基线设置", use_container_width=True)
 
                 if submitted:
                     try:
@@ -416,6 +540,6 @@ with tab_rules:
                                 update["阈值"] = v["threshold"]
                             feishu_client.update_record(BASE_APP_TOKEN, CONFIG_TABLE_ID, token, v["record_id"], update)
                         load_rules.clear()
-                        st.toast("基线设置已保存", icon="✅")
+                        st.toast("基线设置已保存")
                     except Exception as e:
                         st.error(f"保存失败：{e}")
